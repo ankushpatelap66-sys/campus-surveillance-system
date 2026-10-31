@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const Vehicle = require("./Vehicle");
 const EntryExit = require("./EntryExit");
 const Parking = require("./Parking");
+const Detection = require("./Detection");
 
 const router = express.Router();
 const authMiddleware = require("./middleware/authMiddleware");
@@ -111,6 +112,68 @@ const createEntryDocument = (vehicleNumber, vehicle) => {
   }
 
   return document;
+};
+
+/* =====================================================
+   SAVE MAIN GATE AI DETECTION HISTORY
+===================================================== */
+
+const saveMainGateDetection = async ({
+  vehicleNumber,
+  camera,
+  vehicle,
+  authorized,
+  action,
+  confidence,
+}) => {
+  try {
+    const allowedTypes = [
+      "Car",
+      "Bike",
+      "Scooter",
+      "Other",
+      "Unknown",
+    ];
+
+    const detectedType =
+      vehicle?.vehicleType ||
+      (allowedTypes.includes(vehicle?.vehicleType)
+        ? vehicle.vehicleType
+        : "Unknown");
+
+    const validConfidence =
+      typeof confidence === "number" &&
+      confidence >= 0 &&
+      confidence <= 1
+        ? confidence
+        : null;
+
+    await Detection.create({
+      vehicleNumber,
+      cameraName: camera || "Main Gate",
+      vehicleType: allowedTypes.includes(detectedType)
+        ? detectedType
+        : "Unknown",
+      confidence: validConfidence,
+      authorized,
+      action,
+      ownerName: vehicle?.ownerName || null,
+      detectedAt: new Date(),
+      eventStatus: "Moving",
+    });
+
+    console.log(
+      "MAIN GATE DETECTION HISTORY SAVED:",
+      vehicleNumber,
+      action
+    );
+  } catch (error) {
+    // History save failure must not stop entry/exit automation.
+    console.error(
+      "MAIN GATE DETECTION HISTORY ERROR:",
+      error.message
+    );
+  }
 };
 
 /* =====================================================
@@ -840,6 +903,15 @@ router.post(
           );
         }
 
+                await saveMainGateDetection({
+          vehicleNumber,
+          camera,
+          vehicle: null,
+          authorized: false,
+          action: "ALERT",
+          confidence: req.body.confidence,
+        });
+
         return res.json({
           success: true,
 
@@ -923,6 +995,15 @@ router.post(
           await releaseParkingSlot(
             vehicleNumber
           );
+
+        await saveMainGateDetection({
+          vehicleNumber,
+          camera,
+          vehicle,
+          authorized: true,
+          action: "EXIT",
+          confidence: req.body.confidence,
+        });
 
         console.log(
           "PARKING RECORDS RELEASED:",
@@ -1015,6 +1096,15 @@ router.post(
           "NO PARKING SLOT AVAILABLE."
         );
       }
+
+            await saveMainGateDetection({
+        vehicleNumber,
+        camera,
+        vehicle,
+        authorized: true,
+        action: "ENTRY",
+        confidence: req.body.confidence,
+      });
 
       /* ==========================================
          RESPONSE

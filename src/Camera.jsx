@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createWorker } from "tesseract.js";
+import "@tensorflow/tfjs";
 
 
 const CVRU_MODULE_STYLES = `
@@ -53,6 +54,194 @@ function Camera() {
   const streamRef = useRef(null);
   const workerRef = useRef(null);
 
+  // Vehicle movement tracking
+  const vehicleTracksRef = useRef(new Map());
+  const nextVehicleTrackIdRef = useRef(1);
+
+  // Automatic video recording
+  const mediaRecorderRef = useRef(null);
+  const recordingChunksRef = useRef([]);
+  const recordingStartTimeRef = useRef(null);
+  const recordingTypeRef = useRef("Mixed");
+  const lastMotionTimeRef = useRef(0);
+  const recordingStopTimerRef = useRef(null);
+
+  // Detection statistics and history
+  const [dailyVehicleCounts, setDailyVehicleCounts] = useState({
+    cars: 0,
+    bikes: 0,
+  });
+
+  const [detectionHistory, setDetectionHistory] = useState([]);
+  // Show only Main Gate records on this page. Older Parking Camera records
+  // remain safely stored in the database and are not deleted.
+  const mainGateDetectionHistory = detectionHistory.filter((item) => {
+    const source = String(item.cameraName || item.camera || "").toLowerCase();
+    return source.includes("main gate");
+  });
+  const [isAutoRecording, setIsAutoRecording] = useState(false);
+
+  // Load daily vehicle counts and detection history
+  useEffect(() => {
+    const loadDetectionData = async () => {
+      try {
+        const dailyResponse = await fetch(`${API_BASE}/detections/daily`);
+        if (!dailyResponse.ok) throw new Error("Could not load daily counts");
+        const dailyData = await dailyResponse.json();
+        setDailyVehicleCounts({
+          cars: dailyData.cars || 0,
+          bikes: dailyData.bikes || 0,
+        });
+
+        const historyResponse = await fetch(`${API_BASE}/detections`);
+        if (!historyResponse.ok) throw new Error("Could not load detection history");
+        const historyData = await historyResponse.json();
+        setDetectionHistory(historyData.detections || []);
+      } catch (error) {
+        console.error("Detection data loading error:", error);
+      }
+    };
+
+    loadDetectionData();
+    const refreshInterval = setInterval(loadDetectionData, 10000);
+    return () => clearInterval(refreshInterval);
+  }, []);
+
+  // Start automatic video recording
+  const startAutomaticRecording = (vehicleType) => {
+    const stream = streamRef.current;
+
+    if (!stream) {
+      console.error("Camera stream is not available.");
+      return;
+    }
+
+    // If recording is already running, update its type
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state === "recording"
+    ) {
+      if (recordingTypeRef.current !== vehicleType) {
+        recordingTypeRef.current = "Mixed";
+      }
+      return;
+    }
+
+    if (!window.MediaRecorder) {
+      console.error("MediaRecorder is not supported in this browser.");
+      return;
+    }
+
+    try {
+      let mimeType = "";
+
+      const supportedTypes = [
+        "video/webm;codecs=vp9",
+        "video/webm;codecs=vp8",
+        "video/webm",
+      ];
+
+      for (const type of supportedTypes) {
+        if (MediaRecorder.isTypeSupported(type)) {
+          mimeType = type;
+          break;
+        }
+      }
+
+      const options = mimeType ? { mimeType } : {};
+      const recorder = new MediaRecorder(stream, options);
+
+      recordingChunksRef.current = [];
+      recordingStartTimeRef.current = new Date();
+      recordingTypeRef.current = vehicleType;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          recordingChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        try {
+          const chunks = recordingChunksRef.current;
+          recordingChunksRef.current = [];
+
+          if (!chunks.length) {
+            console.warn("No video data was recorded.");
+            return;
+          }
+
+          const blob = new Blob(chunks, {
+            type: recorder.mimeType || "video/webm",
+          });
+
+          const formData = new FormData();
+
+          const startTime = recordingStartTimeRef.current;
+          const endTime = new Date();
+
+          const fileName = `main-gate-${startTime
+            .toISOString()
+            .replace(/[:.]/g, "-")}.webm`;
+
+          formData.append("video", blob, fileName);
+          formData.append("recordingType", recordingTypeRef.current);
+          formData.append("cameraName", "Main Gate Camera");
+          formData.append("startTime", startTime.toISOString());
+          formData.append("endTime", endTime.toISOString());
+
+          const response = await fetch(
+            `${API_BASE}/recordings/upload`,
+            {
+              method: "POST",
+              body: formData,
+            }
+          );
+
+          const result = await response.json();
+
+          if (!response.ok) {
+            throw new Error(
+              result.message || "Recording upload failed."
+            );
+          }
+
+          console.log("Recording saved successfully:", result);
+        } catch (error) {
+          console.error("Recording upload error:", error);
+        } finally {
+          setIsAutoRecording(false);
+          mediaRecorderRef.current = null;
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(1000);
+      setIsAutoRecording(true);
+
+      console.log(`${vehicleType} recording started.`);
+    } catch (error) {
+      console.error("Could not start recording:", error);
+      mediaRecorderRef.current = null;
+      setIsAutoRecording(false);
+    }
+  };
+
+  // Stop automatic video recording
+  const stopAutomaticRecording = () => {
+    const recorder = mediaRecorderRef.current;
+
+    if (recordingStopTimerRef.current) {
+      clearTimeout(recordingStopTimerRef.current);
+      recordingStopTimerRef.current = null;
+    }
+
+    if (recorder && recorder.state === "recording") {
+      recorder.stop();
+      console.log("Automatic recording stopped.");
+    }
+  };
+
   const autoScanRef = useRef(null);
   const scanningRef = useRef(false);
 
@@ -72,6 +261,9 @@ function Camera() {
 
   const [cameraRunning, setCameraRunning] =
     useState(false);
+
+  // The Main Gate Camera is the only camera panel.
+  const [activeCamera, setActiveCamera] = useState(null);
 
   const [ocrReady, setOcrReady] =
     useState(false);
@@ -342,7 +534,7 @@ function Camera() {
 
   const startCamera = async () => {
     try {
-      // The Start Camera click unlocks browser audio for automatic alerts.
+      // The Start button unlocks browser audio for automatic alerts.
       unlockAudio();
       loadSpeechVoices();
 
@@ -350,149 +542,89 @@ function Camera() {
         !navigator.mediaDevices ||
         !navigator.mediaDevices.getUserMedia
       ) {
-        setStatusMessage(
-          "Camera is not supported in this browser."
-        );
+        setStatusMessage("Camera is not supported in this browser.");
         return;
       }
 
-      if (cameraRunning) {
+      // Clicking the already-active camera does nothing.
+      if (cameraRunning && activeCamera === "main") {
         return;
       }
 
-      setStatusMessage(
-        "Starting camera..."
-      );
+      // Stop the previous stream before activating the selected panel.
+      if (streamRef.current) {
+        stopCamera();
+      }
 
-      const stream =
-        await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: {
-              ideal: 1280,
-            },
-            height: {
-              ideal: 720,
-            },
-            facingMode: {
-              ideal: "environment",
-            },
-          },
-          audio: false,
-        });
+      setActiveCamera("main");
+      setStatusMessage("Starting Main Gate Camera...");
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: { ideal: "environment" },
+        },
+        audio: false,
+      });
 
       streamRef.current = stream;
 
-      const track =
-        stream.getVideoTracks()[0];
-
+      const track = stream.getVideoTracks()[0];
       if (track) {
-        setCameraName(
-          track.label ||
-            "Default Webcam"
-        );
-
-        console.log(
-          "CAMERA DEVICE:",
-          track.label
-        );
-
-        console.log(
-          "CAMERA SETTINGS:",
-          track.getSettings()
-        );
+        setCameraName(track.label || "Default Webcam");
+        console.log("CAMERA DEVICE:", track.label);
+        console.log("CAMERA SETTINGS:", track.getSettings());
       }
 
+      setActiveCamera("main");
       setCameraRunning(true);
-
-      setStatusMessage(
-        "Camera started. Automatic scanning is active."
-      );
+      setStatusMessage("Main Gate Camera started. Automatic scanning is active.");
     } catch (error) {
-      console.error(
-        "CAMERA ERROR:",
-        error
-      );
-
+      console.error("CAMERA ERROR:", error);
       setCameraRunning(false);
+      setActiveCamera(null);
 
-      if (
-        error?.name ===
-        "NotAllowedError"
-      ) {
-        setStatusMessage(
-          "Camera permission denied."
-        );
-      } else if (
-        error?.name ===
-        "NotFoundError"
-      ) {
-        setStatusMessage(
-          "No camera found."
-        );
-      } else if (
-        error?.name ===
-        "NotReadableError"
-      ) {
-        setStatusMessage(
-          "Camera is busy. Close other camera applications."
-        );
+      if (error?.name === "NotAllowedError") {
+        setStatusMessage("Camera permission denied.");
+      } else if (error?.name === "NotFoundError") {
+        setStatusMessage("No camera found.");
+      } else if (error?.name === "NotReadableError") {
+        setStatusMessage("Camera is busy. Close other camera applications.");
       } else {
-        setStatusMessage(
-          error?.message ||
-            "Camera could not be started."
-        );
+        setStatusMessage(error?.message || "Camera could not be started.");
       }
     }
   };
 
   /* =====================================================
-     CONNECT CAMERA
+     CONNECT ONLY THE SELECTED CAMERA PREVIEW
   ===================================================== */
 
   useEffect(() => {
-    if (
-      !cameraRunning ||
-      !videoRef.current ||
-      !streamRef.current
-    ) {
+    if (!cameraRunning || !streamRef.current || activeCamera !== "main") {
       return;
     }
 
-    const video =
-      videoRef.current;
+    const activeVideo = videoRef.current;
 
-    video.srcObject =
-      streamRef.current;
+    if (!activeVideo) {
+      return;
+    }
 
-    video.autoplay = true;
-    video.muted = true;
-    video.playsInline = true;
+    activeVideo.srcObject = streamRef.current;
+    activeVideo.autoplay = true;
+    activeVideo.muted = true;
+    activeVideo.playsInline = true;
 
-    const playVideo =
-      async () => {
-        try {
-          await video.play();
-
-          console.log(
-            "VIDEO SIZE:",
-            video.videoWidth,
-            "x",
-            video.videoHeight
-          );
-        } catch (error) {
-          console.error(
-            "VIDEO PLAY ERROR:",
-            error
-          );
-        }
-      };
-
-    playVideo();
+    activeVideo.play().catch((error) => {
+      console.error("VIDEO PLAY ERROR:", error);
+    });
 
     return () => {
-      video.pause();
+      activeVideo.pause();
     };
-  }, [cameraRunning]);
+  }, [cameraRunning, activeCamera]);
 
   /* =====================================================
      STOP CAMERA
@@ -523,8 +655,7 @@ function Camera() {
 
     if (videoRef.current) {
       videoRef.current.pause();
-      videoRef.current.srcObject =
-        null;
+      videoRef.current.srcObject = null;
     }
 
     observationsRef.current.clear();
@@ -532,6 +663,7 @@ function Camera() {
     processedPlatesRef.current.clear();
 
     setCameraRunning(false);
+    setActiveCamera(null);
     setScanning(false);
 
     setDetectedPlate("");
@@ -987,223 +1119,155 @@ function Camera() {
       ];
     };
 
-  /* =====================================================
-     BACKEND PROCESS
-  ===================================================== */
+  
+/* =====================================================
+   BACKEND PROCESS
+===================================================== */
 
-  const processDetectedPlate =
-    async (plate) => {
-      const normalizedPlate =
-        normalizeText(plate);
+const processDetectedPlate = async (
+  plate,
+  ocrConfidence = null
+) => {
+  const normalizedPlate = normalizeText(plate);
 
-      if (
-        !isVehicleNumber(
-          normalizedPlate
-        )
-      ) {
-        return;
+  if (!isVehicleNumber(normalizedPlate)) {
+    return;
+  }
+
+  setDetectedPlate(normalizedPlate);
+
+  const now = Date.now();
+
+  const lastProcessed =
+    processedPlatesRef.current.get(normalizedPlate);
+
+  if (
+    lastProcessed &&
+    now - lastProcessed < 30000
+  ) {
+    setStatusMessage(
+      `Vehicle already processed: ${normalizedPlate}`
+    );
+    return;
+  }
+
+  try {
+    setStatusMessage(
+      `Processing ${normalizedPlate}...`
+    );
+
+    console.log(
+      "SENDING VEHICLE TO BACKEND:",
+      normalizedPlate
+    );
+
+    const token = localStorage.getItem("token");
+
+    if (!token) {
+      throw new Error(
+        "Login session expired. Please login again."
+      );
+    }
+
+    // Tesseract confidence is normally 0–100.
+    // Backend stores confidence in the range 0–1.
+    const confidence =
+      typeof ocrConfidence === "number" &&
+      Number.isFinite(ocrConfidence)
+        ? Math.max(0, Math.min(1, ocrConfidence / 100))
+        : null;
+
+    const response = await fetch(
+      `${API_BASE}/automation/vehicle-detected`,
+      {
+        method: "POST",
+
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+
+        body: JSON.stringify({
+          vehicleNumber: normalizedPlate,
+          camera: "Main Gate",
+          confidence,
+        }),
       }
+    );
 
-      /*
-        Always show the confirmed result.
-      */
+    const contentType =
+      response.headers.get("content-type") || "";
 
-      setDetectedPlate(
-        normalizedPlate
+    const data = contentType.includes("application/json")
+      ? await response.json()
+      : {
+          success: false,
+          message: await response.text(),
+        };
+
+    console.log("BACKEND RESPONSE:", data);
+
+    if (!response.ok) {
+      throw new Error(
+        data.message || "Backend request failed."
+      );
+    }
+
+    processedPlatesRef.current.set(
+      normalizedPlate,
+      Date.now()
+    );
+
+    if (data.authorized === false) {
+      setStatusMessage(
+        `Unauthorized Vehicle: ${normalizedPlate}`
       );
 
-      const now =
-        Date.now();
+      playUnauthorizedSiren();
+    } else if (data.action === "ENTRY") {
+      setStatusMessage(
+        data.parkingSlot
+          ? `ENTRY recorded • Parking ${data.parkingSlot}`
+          : "ENTRY recorded"
+      );
 
-      const lastProcessed =
-        processedPlatesRef.current.get(
-          normalizedPlate
-        );
+      speakAuthorizedWelcome();
+    } else if (data.action === "EXIT") {
+      setStatusMessage(
+        data.message ||
+          "EXIT recorded and parking updated."
+      );
+    } else {
+      setStatusMessage(
+        data.message || "Vehicle processed."
+      );
+    }
 
-      /*
-        30 second duplicate protection.
-      */
+    setRecentDetections((previous) => [
+      {
+        plate: normalizedPlate,
+        action:
+          data.authorized === false
+            ? "ALERT"
+            : data.action || "DETECTED",
+        parkingSlot: data.parkingSlot || null,
+        time: new Date().toLocaleTimeString(),
+      },
+      ...previous,
+    ].slice(0, 10));
 
-      if (
-        lastProcessed &&
-        now - lastProcessed <
-          30000
-      ) {
-        setStatusMessage(
-          `Vehicle already processed: ${normalizedPlate}`
-        );
+  } catch (error) {
+    console.error("BACKEND ERROR:", error);
 
-        return;
-      }
+    setStatusMessage(
+      error?.message || "Backend processing failed."
+    );
 
-      try {
-        setStatusMessage(
-          `Processing ${normalizedPlate}...`
-        );
-
-        console.log(
-          "================================="
-        );
-
-        console.log(
-          "SENDING VEHICLE TO BACKEND:",
-          normalizedPlate
-        );
-
-        const token =
-          localStorage.getItem("token");
-
-        if (!token) {
-          throw new Error(
-            "Login session expired. Please login again."
-          );
-        }
-
-        const response =
-          await fetch(
-            `${API_BASE}/automation/vehicle-detected`,
-            {
-              method: "POST",
-
-              headers: {
-                "Content-Type":
-                  "application/json",
-                Authorization:
-                  `Bearer ${token}`,
-              },
-
-              body: JSON.stringify({
-                vehicleNumber:
-                  normalizedPlate,
-
-                camera:
-                  "Main Gate",
-              }),
-            }
-          );
-
-        const contentType =
-          response.headers.get(
-            "content-type"
-          ) || "";
-
-        const data =
-          contentType.includes(
-            "application/json"
-          )
-            ? await response.json()
-            : {
-                success: false,
-                message: await response.text(),
-              };
-
-        console.log(
-          "BACKEND RESPONSE:",
-          data
-        );
-
-        console.log(
-          "================================="
-        );
-
-        if (!response.ok) {
-          throw new Error(
-            data.message ||
-              "Backend request failed."
-          );
-        }
-
-        /*
-          Mark only after successful
-          backend response.
-        */
-
-        processedPlatesRef.current.set(
-          normalizedPlate,
-          Date.now()
-        );
-
-        if (
-          data.authorized ===
-          false
-        ) {
-          setStatusMessage(
-            `Unauthorized Vehicle: ${normalizedPlate}`
-          );
-
-          // Loud police-style warning for exactly 5 seconds.
-          playUnauthorizedSiren();
-        } else if (
-          data.action ===
-          "ENTRY"
-        ) {
-          setStatusMessage(
-            data.parkingSlot
-              ? `ENTRY recorded • Parking ${data.parkingSlot}`
-              : "ENTRY recorded"
-          );
-
-          // Smooth welcome announcement for an authorized vehicle entering campus.
-          speakAuthorizedWelcome();
-        } else if (
-          data.action ===
-          "EXIT"
-        ) {
-          setStatusMessage(
-            data.message ||
-              "EXIT recorded and parking updated."
-          );
-        } else {
-          setStatusMessage(
-            data.message ||
-              "Vehicle processed."
-          );
-        }
-
-        setRecentDetections(
-          (previous) => [
-            {
-              plate:
-                normalizedPlate,
-
-              action:
-                data.authorized ===
-                false
-                  ? "ALERT"
-                  : data.action ||
-                    "DETECTED",
-
-              parkingSlot:
-                data.parkingSlot ||
-                null,
-
-              time:
-                new Date().toLocaleTimeString(),
-            },
-
-            ...previous,
-          ].slice(0, 10)
-        );
-      } catch (error) {
-        console.error(
-          "BACKEND ERROR:",
-          error
-        );
-
-        setStatusMessage(
-          error?.message ||
-            "Backend processing failed."
-        );
-
-        /*
-          Allow next scan to retry.
-        */
-
-        processedPlatesRef.current.delete(
-          normalizedPlate
-        );
-      }
-    };
+    processedPlatesRef.current.delete(
+      normalizedPlate
+    );
+  }
+};
 
   /* =====================================================
      IMAGE PREPROCESSING
@@ -1549,130 +1613,101 @@ function Camera() {
       return candidates;
     };
 
-  /* =====================================================
-     CONFIRM CANDIDATE
-  ===================================================== */
+ 
+/* =====================================================
+   CONFIRM CANDIDATE - MULTIPLE SCAN VERIFICATION
+===================================================== */
 
-  const observeCandidate =
-    (
-      plate,
-      confidence,
-      sameScanCount
-    ) => {
-      const normalizedPlate =
-        normalizeText(
-          plate
-        );
+const observeCandidate = (
+  plate,
+  confidence,
+  sameScanCount
+) => {
+  const normalizedPlate = normalizeText(plate);
 
-      if (
-        !isVehicleNumber(
-          normalizedPlate
-        )
-      ) {
-        return;
-      }
+  // Reject invalid vehicle numbers
+  if (!isVehicleNumber(normalizedPlate)) {
+    return;
+  }
 
-      /*
-        Show candidate immediately.
-      */
+  // Show candidate immediately
+  setDetectedPlate(normalizedPlate);
 
-      setDetectedPlate(
-        normalizedPlate
-      );
+  const now = Date.now();
 
-      const now =
-        Date.now();
-
-      const previous =
-        observationsRef.current.get(
-          normalizedPlate
-        ) || {
-          count: 0,
-          lastSeen: 0,
-          bestConfidence: 0,
-        };
-
-      if (
-        now -
-          previous.lastSeen >
-        10000
-      ) {
-        previous.count =
-          0;
-      }
-
-      /*
-        One scan with the same plate
-        appearing in multiple OCR
-        variants is strong evidence.
-      */
-
-      previous.count += 1;
-
-      previous.lastSeen =
-        now;
-
-      previous.bestConfidence =
-        Math.max(
-          previous.bestConfidence,
-          confidence || 0
-        );
-
-      observationsRef.current.set(
-        normalizedPlate,
-        previous
-      );
-
-      console.log(
-        "PLATE CANDIDATE:",
-        normalizedPlate
-      );
-
-      console.log(
-        "SAME SCAN COUNT:",
-        sameScanCount
-      );
-
-      console.log(
-        "CROSS SCAN COUNT:",
-        previous.count
-      );
-
-      /*
-        FAST CONFIRMATION
-
-        Same plate recognized by
-        2+ OCR passes in current frame
-        OR
-        OCR confidence is strong
-        OR
-        same plate appeared in 2 scans.
-      */
-
-      const confirmed =
-        sameScanCount >= 2 ||
-        previous.count >= 2 ||
-        previous.bestConfidence >=
-          75;
-
-      if (confirmed) {
-        setStatusMessage(
-          `Vehicle confirmed: ${normalizedPlate}`
-        );
-
-        observationsRef.current.delete(
-          normalizedPlate
-        );
-
-        processDetectedPlate(
-          normalizedPlate
-        );
-      } else {
-        setStatusMessage(
-          `Plate candidate found: ${normalizedPlate} — confirming...`
-        );
-      }
+  const previous =
+    observationsRef.current.get(normalizedPlate) || {
+      count: 0,
+      lastSeen: 0,
+      lastCountedAt: 0,
+      bestConfidence: 0,
     };
+
+  // Reset old observations after 10 seconds
+  if (now - previous.lastSeen > 10000) {
+    previous.count = 0;
+    previous.lastCountedAt = 0;
+    previous.bestConfidence = 0;
+  }
+
+  /*
+    Count only observations separated by at least
+    700 milliseconds.
+
+    This prevents duplicate OCR results from the
+    same camera scan being counted separately.
+  */
+
+  if (
+    previous.lastCountedAt === 0 ||
+    now - previous.lastCountedAt >= 700
+  ) {
+    previous.count += 1;
+    previous.lastCountedAt = now;
+  }
+
+  previous.lastSeen = now;
+
+  // Keep the best OCR confidence for backend logging
+  previous.bestConfidence = Math.max(
+    previous.bestConfidence,
+    Number(confidence) || 0
+  );
+
+  observationsRef.current.set(
+    normalizedPlate,
+    previous
+  );
+
+  console.log("PLATE CANDIDATE:", normalizedPlate);
+  console.log("SAME SCAN COUNT:", sameScanCount);
+  console.log("CROSS SCAN COUNT:", previous.count);
+
+  /*
+    CONFIRMATION RULE:
+    Same valid plate must be recognized
+    in at least 2 separate scan observations.
+  */
+
+  const confirmed = previous.count >= 2;
+
+  if (confirmed) {
+    setStatusMessage(
+      `Vehicle confirmed: ${normalizedPlate}`
+    );
+
+    observationsRef.current.delete(normalizedPlate);
+
+    processDetectedPlate(
+      normalizedPlate,
+      previous.bestConfidence
+    );
+  } else {
+    setStatusMessage(
+      `Plate candidate found: ${normalizedPlate} — confirming...`
+    );
+  }
+};
 
   /* =====================================================
      OCR SCAN
@@ -1682,6 +1717,7 @@ function Camera() {
     async () => {
       if (
         !cameraRunning ||
+        activeCamera !== "main" ||
         !ocrReady ||
         !workerRef.current ||
         !videoRef.current ||
@@ -2143,69 +2179,56 @@ function Camera() {
       }
     };
 
-  /* =====================================================
-     AUTOMATIC SCANNING
-  ===================================================== */
+  
+/* =====================================================
+   AUTOMATIC SCANNING - OPTIMIZED
+===================================================== */
 
-  useEffect(() => {
-    if (
-      !cameraRunning ||
-      !ocrReady
-    ) {
-      return;
+useEffect(() => {
+  if (
+    !cameraRunning ||
+    activeCamera !== "main" ||
+    !ocrReady
+  ) {
+    return;
+  }
+
+  console.log(
+    "AUTOMATIC OCR SCANNING STARTED"
+  );
+
+  // First scan after 500 milliseconds
+  const firstScan = setTimeout(() => {
+    scanFrame();
+  }, 500);
+
+  // Repeat OCR scanning every 2 seconds
+  autoScanRef.current = setInterval(() => {
+    scanFrame();
+  }, 2000);
+
+  return () => {
+    clearTimeout(firstScan);
+
+    if (autoScanRef.current) {
+      clearInterval(autoScanRef.current);
+      autoScanRef.current = null;
     }
-
-    console.log(
-      "AUTOMATIC OCR SCANNING STARTED"
-    );
-
-    /*
-      First scan quickly.
-    */
-
-    const firstScan =
-      setTimeout(() => {
-        scanFrame();
-      }, 1500);
-
-    /*
-      Repeat every 4 seconds.
-    */
-
-    autoScanRef.current =
-      setInterval(() => {
-        scanFrame();
-      }, 4000);
-
-    return () => {
-      clearTimeout(
-        firstScan
-      );
-
-      if (
-        autoScanRef.current
-      ) {
-        clearInterval(
-          autoScanRef.current
-        );
-
-        autoScanRef.current =
-          null;
-      }
-    };
-  }, [
-    cameraRunning,
-    ocrReady,
-  ]);
+  };
+}, [
+  cameraRunning,
+  activeCamera,
+  ocrReady,
+]);
 
   /* =====================================================
      MANUAL SCAN
   ===================================================== */
 
   const manualScan = () => {
-    if (!cameraRunning) {
+    if (!cameraRunning || activeCamera !== "main") {
       setStatusMessage(
-        "Start Camera first."
+        "Start Main Gate Camera first."
       );
 
       return;
@@ -2339,7 +2362,7 @@ function Camera() {
 
           <div>
             <h2>
-              {cameraRunning
+              {cameraRunning && activeCamera
                 ? "1"
                 : "0"}
             </h2>
@@ -2416,7 +2439,7 @@ function Camera() {
                 "#111827",
             }}
           >
-            {cameraRunning ? (
+            {cameraRunning && activeCamera === "main" ? (
               <>
                 <video
                   ref={videoRef}
@@ -2556,12 +2579,12 @@ function Camera() {
 
               <span
                 className={
-                  cameraRunning
+                  cameraRunning && activeCamera === "main"
                     ? "camera-online"
                     : "camera-offline"
                 }
               >
-                {cameraRunning
+                {cameraRunning && activeCamera === "main"
                   ? "Online"
                   : "Offline"}
               </span>
@@ -2620,7 +2643,7 @@ function Camera() {
                     color:
                       scanning
                         ? "#2563eb"
-                        : cameraRunning
+                        : cameraRunning && activeCamera === "main"
                         ? "#16a34a"
                         : "#6b7280",
                     fontWeight:
@@ -2629,7 +2652,7 @@ function Camera() {
                 >
                   {scanning
                     ? "Scanning"
-                    : cameraRunning
+                    : cameraRunning && activeCamera === "main"
                     ? "Ready"
                     : "Offline"}
                 </span>
@@ -2765,24 +2788,16 @@ function Camera() {
             >
               <button
                 className="camera-view-btn"
-                onClick={
-                  startCamera
-                }
-                disabled={
-                  cameraRunning
-                }
+                onClick={() => startCamera("main")}
+                disabled={cameraRunning && activeCamera === "main"}
               >
                 Start Camera
               </button>
 
               <button
                 className="camera-stop-btn"
-                onClick={
-                  stopCamera
-                }
-                disabled={
-                  !cameraRunning
-                }
+                onClick={stopCamera}
+                disabled={!cameraRunning || activeCamera !== "main"}
               >
                 Stop Camera
               </button>
@@ -2802,7 +2817,7 @@ function Camera() {
               </button>
             </div>
 
-            {cameraRunning && (
+            {cameraRunning && activeCamera === "main" && (
               <div
                 style={{
                   marginTop:
@@ -2829,104 +2844,112 @@ function Camera() {
           </div>
         </div>
 
-        {/* PARKING CAMERA */}
+      </div>
 
-        <div className="camera-card">
-          <div
-            className="camera-preview"
-            style={{
-              height:
-                "300px",
-              background:
-                "#111827",
-              display:
-                "flex",
-              flexDirection:
-                "column",
-              alignItems:
-                "center",
-              justifyContent:
-                "center",
-              color:
-                "#9ca3af",
-            }}
-          >
-            <div
-              style={{
-                fontSize:
-                  "60px",
-              }}
-            >
-              ◉
-            </div>
+      {/* DAILY VEHICLE STATISTICS */}
+      <div
+        style={{
+          maxWidth: "1200px",
+          margin: "25px auto 0",
+          padding: "22px",
+          background: "#ffffff",
+          borderRadius: "15px",
+          boxShadow: "0 5px 20px rgba(0,0,0,.08)",
+        }}
+      >
+        <h2 style={{ color: "#172b4d", marginBottom: "18px" }}>
+          Daily Vehicle Statistics
+        </h2>
 
-            <p
-              style={{
-                marginTop:
-                  "10px",
-              }}
-            >
-              No Physical Camera Connected
-            </p>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+            gap: "16px",
+          }}
+        >
+          <div style={{ padding: "20px", background: "#eff6ff", borderRadius: "12px" }}>
+            <h3 style={{ color: "#1d4ed8", fontSize: "30px", margin: 0 }}>
+              {dailyVehicleCounts.cars}
+            </h3>
+            <p style={{ marginBottom: 0 }}>Total Cars Today</p>
           </div>
 
-          <div
-            className="camera-info"
-            style={{
-              padding:
-                "22px",
-            }}
-          >
-            <div
-              style={{
-                display:
-                  "flex",
-                justifyContent:
-                  "space-between",
-                alignItems:
-                  "center",
-                marginBottom:
-                  "15px",
-              }}
-            >
-              <h3>
-                Parking Camera
-              </h3>
+          <div style={{ padding: "20px", background: "#f0fdf4", borderRadius: "12px" }}>
+            <h3 style={{ color: "#15803d", fontSize: "30px", margin: 0 }}>
+              {dailyVehicleCounts.bikes}
+            </h3>
+            <p style={{ marginBottom: 0 }}>Total Bikes Today</p>
+          </div>
 
-              <span className="camera-offline">
-                Offline
-              </span>
-            </div>
+          <div style={{ padding: "20px", background: "#fff7ed", borderRadius: "12px" }}>
+            <h3 style={{ color: "#c2410c", fontSize: "30px", margin: 0 }}>
+              {recentDetections.length}
+            </h3>
+            <p style={{ marginBottom: 0 }}>Recent Main Gate Detections</p>
+          </div>
 
-            <p>
-              <strong>
-                Camera ID:
-              </strong>{" "}
-              CAM-002
-            </p>
-
-            <p>
-              <strong>
-                Location:
-              </strong>{" "}
-              Main Parking Area
-            </p>
-
-            <button
-              className="camera-view-btn"
-              disabled
-              style={{
-                opacity:
-                  "0.6",
-                cursor:
-                  "not-allowed",
-              }}
-            >
-              Camera Not Connected
-            </button>
+          <div style={{ padding: "20px", background: "#f5f3ff", borderRadius: "12px" }}>
+            <h3 style={{ color: "#6d28d9", fontSize: "20px", margin: 0 }}>
+              {ocrReady ? "READY" : "LOADING"}
+            </h3>
+            <p style={{ marginBottom: 0 }}>Main Gate OCR Status</p>
           </div>
         </div>
       </div>
+
+      
+{/* DETECTION HISTORY */}
+<div
+  style={{
+    maxWidth: "1200px",
+    margin: "25px auto 0",
+    padding: "22px",
+    background: "#ffffff",
+    borderRadius: "15px",
+    boxShadow: "0 5px 20px rgba(0,0,0,.08)",
+  }}
+>
+  <h2 style={{ color: "#172b4d", marginBottom: "15px" }}>
+    AI Vehicle Detection History
+  </h2>
+
+  {mainGateDetectionHistory.length === 0 ? (
+    <p style={{ color: "#6b7280" }}>
+      No Main Gate vehicle detections recorded yet.
+    </p>
+  ) : (
+    <div style={{ overflowX: "auto" }}>
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead>
+          <tr style={{ background: "#f1f5f9", textAlign: "left" }}>
+            <th style={{ padding: "12px" }}>Vehicle</th>
+            <th style={{ padding: "12px" }}>Camera</th>
+            <th style={{ padding: "12px" }}>Date & Time</th>
+          </tr>
+        </thead>
+        <tbody>
+          {mainGateDetectionHistory.map((item, index) => (
+            <tr
+              key={item._id || index}
+              style={{ borderBottom: "1px solid #e5e7eb" }}
+            >
+              <td style={{ padding: "12px" }}>{item.vehicleType}</td>
+              <td style={{ padding: "12px" }}>{item.cameraName}</td>
+              <td style={{ padding: "12px" }}>
+                {item.detectedAt
+                  ? new Date(item.detectedAt).toLocaleString()
+                  : "—"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )}
+</div>
+
+
 
       {/* RECENT DETECTIONS */}
 
@@ -3034,5 +3057,4 @@ function Camera() {
     </div>
   );
 }
-
 export default Camera;
