@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+!.env.example
+
+dist/
+build/
+
+server/uploads/recordings/
+server/uploads/*
+!server/uploads/.gitkeep
+
+*.log
