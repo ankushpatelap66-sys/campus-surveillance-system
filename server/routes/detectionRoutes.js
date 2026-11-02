@@ -11,7 +11,6 @@ router.post("/", async (req, res) => {
       confidence,
       cameraName,
       detectedAt,
-      recordingPath,
     } = req.body;
 
     if (!["Car", "Bike"].includes(vehicleType)) {
@@ -33,9 +32,8 @@ router.post("/", async (req, res) => {
     const detection = await Detection.create({
       vehicleType,
       confidence,
-      cameraName: cameraName || "Parking Camera",
+      cameraName: cameraName || "Main Gate Camera",
       detectedAt: detectedAt || new Date(),
-      recordingPath: recordingPath || null,
       eventStatus: "Moving",
     });
 

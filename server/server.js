@@ -16,57 +16,36 @@ const parkingRoutes = require("./routes/parkingRoutes");
 
 // Automatic Surveillance Route
 const automationRoutes = require("./automationRoutes");
-const recordingRoutes = require("./routes/recordingRoutes");
 
-// NEW: Detection History Route
+// Detection History Route
 const detectionRoutes = require("./routes/detectionRoutes");
 
 const app = express();
 
-// ==========================================
 // MIDDLEWARE
-// ==========================================
-
 app.use(cors());
 app.use(express.json());
 
-// ==========================================
 // REQUEST LOGGER
-// ==========================================
-
 app.use((req, res, next) => {
   console.log(`[${req.method}] ${req.originalUrl}`);
   next();
 });
 
-// ==========================================
 // EXISTING ROUTES
-// ==========================================
-
 app.use("/api/auth", authRoutes);
 app.use("/api/protected", protectedRoutes);
 app.use("/api/vehicles", vehicleRoutes);
 app.use("/api/entry-exit", entryExitRoutes);
 app.use("/api/parking", parkingRoutes);
 
-// ==========================================
-// AUTOMATIC SURVEILLANCE ROUTES
-// ==========================================
-
+// AUTOMATIC SURVEILLANCE
 app.use("/api/automation", automationRoutes);
 
-// ==========================================
-// NEW: DETECTION ROUTES
-// ==========================================
-
+// DETECTION HISTORY
 app.use("/api/detections", detectionRoutes);
 
-app.use("/api/recordings", recordingRoutes);
-
-// ==========================================
 // TEST ROUTE
-// ==========================================
-
 app.get("/test", (req, res) => {
   res.json({
     success: true,
@@ -74,10 +53,7 @@ app.get("/test", (req, res) => {
   });
 });
 
-// ==========================================
 // ROOT ROUTE
-// ==========================================
-
 app.get("/", (req, res) => {
   res.json({
     success: true,
@@ -85,10 +61,7 @@ app.get("/", (req, res) => {
   });
 });
 
-// ==========================================
 // 404 ROUTE
-// ==========================================
-
 app.use((req, res) => {
   res.status(404).json({
     success: false,
@@ -96,10 +69,7 @@ app.use((req, res) => {
   });
 });
 
-// ==========================================
 // MONGODB CONNECTION
-// ==========================================
-
 const connectDatabase = async () => {
   try {
     console.log("Connecting to MongoDB Atlas...");
@@ -114,7 +84,6 @@ const connectDatabase = async () => {
     console.log("=================================");
     console.log("MongoDB connected successfully");
     console.log("=================================");
-
   } catch (error) {
     console.error("=================================");
     console.error("MongoDB connection failed");
@@ -123,18 +92,12 @@ const connectDatabase = async () => {
   }
 };
 
-// ==========================================
 // SERVER
-// ==========================================
-
 const PORT = process.env.PORT || 10000;
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Server running on 0.0.0.0:${PORT}`);
 });
 
-// ==========================================
 // START DATABASE
-// ==========================================
-
 connectDatabase();

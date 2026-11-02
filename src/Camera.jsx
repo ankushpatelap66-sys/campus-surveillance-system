@@ -241,10 +241,12 @@ function Camera() {
       console.log("Automatic recording stopped.");
     }
   };
-
+  
   const autoScanRef = useRef(null);
   const scanningRef = useRef(false);
 
+
+ 
   // Plate observations across scans
   const observationsRef = useRef(new Map());
 
@@ -285,6 +287,103 @@ function Camera() {
 
   const [recentDetections, setRecentDetections] =
     useState([]);
+
+const [historyFilter, setHistoryFilter] = useState("ALL");
+
+const filteredDetections = recentDetections.filter((item) => {
+  const now = new Date();
+  const detectionTime = new Date(item.detectedAt || item.createdAt || now);
+
+  if (historyFilter === "ALL") return true;
+
+  if (historyFilter === "TODAY") {
+    return detectionTime.toDateString() === now.toDateString();
+  }
+
+  if (historyFilter === "LAST_24_HOURS") {
+    return now - detectionTime <= 24 * 60 * 60 * 1000;
+  }
+
+  if (historyFilter === "ENTRY") {
+    return item.action === "ENTRY";
+  }
+
+  if (historyFilter === "EXIT") {
+    return item.action === "EXIT";
+  }
+
+  if (historyFilter === "ALERT") {
+    return item.action === "ALERT";
+  }
+
+  return true;
+});
+
+  // Load saved Main Gate detection history from MongoDB
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadDetectionHistory = async () => {
+      try {
+        const token = localStorage.getItem("token");
+
+        if (!token) return;
+
+        const response = await fetch(
+          `${API_BASE}/detections`,
+          {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          throw new Error("Detection history could not be loaded.");
+        }
+
+        const data = await response.json();
+
+        const records = Array.isArray(data)
+          ? data
+          : data.detections || data.records || [];
+
+        const mainGateRecords = records
+          .filter((item) =>
+            (item.cameraName || "Main Gate")
+              .toLowerCase()
+              .includes("main gate")
+          )
+          .map((item) => ({
+            plate: item.vehicleNumber || "Unknown",
+            action: item.action || "DETECTED",
+            parkingSlot: item.parkingSlot || null,
+            time: new Date(
+              item.detectedAt || item.createdAt
+            ).toLocaleTimeString(),
+          }));
+
+        if (isMounted) {
+          setRecentDetections(mainGateRecords.slice(0, 10));
+        }
+      } catch (error) {
+        console.error("DETECTION HISTORY ERROR:", error);
+      }
+    };
+
+    loadDetectionHistory();
+
+    const historyTimer = setInterval(
+      loadDetectionHistory,
+      10000
+    );
+
+    return () => {
+      isMounted = false;
+      clearInterval(historyTimer);
+    };
+  }, []);
 
   /* =====================================================
      AUDIO HELPERS
@@ -1689,7 +1788,9 @@ const observeCandidate = (
     in at least 2 separate scan observations.
   */
 
-  const confirmed = previous.count >= 2;
+ const confirmed =
+  previous.count >= 2 &&
+  previous.bestConfidence >= 55;
 
   if (confirmed) {
     setStatusMessage(
@@ -1793,32 +1894,16 @@ const observeCandidate = (
            FULL FRAME
            ================================================= */
 
-        const fullFrameVariants =
-          [
-            {
-              name:
-                "FULL FRAME / NORMAL",
-
-              canvas:
-                createOCRCanvas(
-                  fullCanvas,
-                  2.2,
-                  null
-                ),
-            },
-
-            {
-              name:
-                "FULL FRAME / THRESHOLD",
-
-              canvas:
-                createOCRCanvas(
-                  fullCanvas,
-                  2.2,
-                  160
-                ),
-            },
-          ];
+      const fullFrameVariants = [
+  {
+    name: "FULL FRAME / NORMAL",
+    canvas: createOCRCanvas(
+      fullCanvas,
+      2,
+      null
+    ),
+  },
+];
 
         for (
           const variant of
@@ -1902,14 +1987,10 @@ const observeCandidate = (
         const fullFrameBest =
           rankedCandidates[0];
 
-        const fullFrameConfirmed =
-          fullFrameBest &&
-          (
-            fullFrameBest.count >=
-              2 ||
-            fullFrameBest.confidence >=
-              75
-          );
+       const fullFrameConfirmed =
+  fullFrameBest &&
+  fullFrameBest.count >= 2 &&
+  fullFrameBest.confidence >= 55;
 
         /* =================================================
            STAGE 2
@@ -2202,10 +2283,10 @@ useEffect(() => {
     scanFrame();
   }, 500);
 
-  // Repeat OCR scanning every 2 seconds
-  autoScanRef.current = setInterval(() => {
-    scanFrame();
-  }, 2000);
+ // Repeat OCR scanning every 1.2 seconds
+autoScanRef.current = setInterval(() => {
+  scanFrame();
+}, 1200);
 
   return () => {
     clearTimeout(firstScan);
@@ -2980,18 +3061,59 @@ useEffect(() => {
           Recently Detected Vehicles
         </h2>
 
-        {recentDetections.length ===
-        0 ? (
+        <div
+  style={{
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "8px",
+    marginBottom: "18px",
+  }}
+>
+  {[
+    { label: "All Records", value: "ALL" },
+    { label: "Today", value: "TODAY" },
+    { label: "Last 24 Hours", value: "LAST_24_HOURS" },
+    { label: "ENTRY", value: "ENTRY" },
+    { label: "EXIT", value: "EXIT" },
+    { label: "ALERT", value: "ALERT" },
+  ].map((filter) => (
+    <button
+      key={filter.value}
+      onClick={() => setHistoryFilter(filter.value)}
+      style={{
+        padding: "9px 15px",
+        borderRadius: "8px",
+        border: "1px solid #d1d5db",
+        background:
+          historyFilter === filter.value
+            ? "#172b4d"
+            : "#f3f4f6",
+        color:
+          historyFilter === filter.value
+            ? "#ffffff"
+            : "#374151",
+        cursor: "pointer",
+        fontWeight: "600",
+      }}
+    >
+      {filter.label}
+    </button>
+  ))}
+</div>
+
+       {filteredDetections.length === 0 ? (
           <p
             style={{
               color:
                 "#6b7280",
             }}
           >
-            No vehicles detected yet.
+          {recentDetections.length === 0
+  ? "No vehicles detected yet."
+  : "No records found for this filter."}
           </p>
         ) : (
-          recentDetections.map(
+         filteredDetections.map(
             (item, index) => (
               <div
                 key={`${item.plate}-${item.time}-${index}`}
