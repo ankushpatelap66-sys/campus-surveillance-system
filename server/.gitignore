@@ -1,2 +1,28 @@
 .env
 node_modules
+# Recordings
+server/uploads/recordings/
+server/uploads/*
+
+# Environment files
+.env
+.env.*
+!.env.example
+server/.env
+
+# Dependencies
+node_modules/
+server/node_modules/
+# Campus Surveillance recordings
+server/uploads/recordings/
+server/uploads/*
+
+# Environment
+.env
+.env.*
+!.env.example
+server/.env
+
+# Dependencies
+node_modules/
+server/node_modules/
