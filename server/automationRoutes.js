@@ -1,6 +1,8 @@
 const express = require("express");
 const mongoose = require("mongoose");
 
+const { sendArduinoCommand } = require("./arduino");
+
 const Vehicle = require("./Vehicle");
 const EntryExit = require("./EntryExit");
 const Parking = require("./Parking");
@@ -781,6 +783,7 @@ router.get(
 
 router.post(
   "/vehicle-detected",
+  authMiddleware,
   async (req, res) => {
     try {
       console.log(
@@ -980,13 +983,22 @@ router.post(
             "Exited";
         }
 
-        await activeEntry.save();
+       /* ==========================================
+   OPEN GATE THROUGH ARDUINO ON EXIT
+========================================== */
 
-        console.log(
-          "EXIT SAVED:",
-          activeEntry._id
-        );
+try {
+  await sendArduinoCommand("OPEN");
 
+  console.log(
+    "ARDUINO: EXIT GATE OPEN COMMAND SENT"
+  );
+} catch (arduinoError) {
+  console.error(
+    "ARDUINO EXIT GATE ERROR:",
+    arduinoError.message
+  );
+}
         /* --------------------------------------
            RELEASE PARKING
         -------------------------------------- */
@@ -1070,6 +1082,21 @@ router.post(
         await EntryExit.create(
           entryDocument
         );
+
+/* ==========================================
+   OPEN GATE THROUGH ARDUINO
+========================================== */
+
+try {
+  await sendArduinoCommand("OPEN");
+
+  console.log("ARDUINO: GATE OPEN COMMAND SENT");
+} catch (arduinoError) {
+  console.error(
+    "ARDUINO GATE ERROR:",
+    arduinoError.message
+  );
+}
 
       console.log(
         "ENTRY SAVED:",

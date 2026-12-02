@@ -48,6 +48,8 @@ if (!API_BASE) {
   console.warn("VITE_API_URL is not configured.");
 }
 
+const ARDUINO_API_BASE = API_BASE;
+
 function Camera() {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -1277,7 +1279,7 @@ const processDetectedPlate = async (
         : null;
 
     const response = await fetch(
-      `${API_BASE}/automation/vehicle-detected`,
+      `${ARDUINO_API_BASE}/automation/vehicle-detected`,
       {
         method: "POST",
 
@@ -1624,98 +1626,153 @@ const processDetectedPlate = async (
       ];
     };
 
-  /* =====================================================
-     CHOOSE BEST CANDIDATE
-  ===================================================== */
+const getCandidateConfidence = (result, plate) => {
+  const target = normalizeText(plate);
 
-  const chooseBestCandidate =
-    (candidateList) => {
-      const candidateMap =
-        new Map();
+  if (!target) return 0;
 
-      candidateList.forEach(
-        (item) => {
-          const existing =
-            candidateMap.get(
-              item.plate
-            );
+  const data = result?.data || {};
+  const blocks = data.blocks;
 
-          if (existing) {
-            /*
-              Same plate was recognized
-              by another OCR pass.
-            */
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    console.warn("OCR BLOCKS MISSING:", data.text);
+    return 0;
+  }
 
-            existing.count += 1;
+  let bestConfidence = 0;
 
-            existing.confidence =
-              Math.max(
-                existing.confidence,
-                item.confidence ||
-                  0
-              );
-          } else {
-            candidateMap.set(
-              item.plate,
-              {
-                plate:
-                  item.plate,
+  blocks.forEach((block) => {
+    (block.paragraphs || []).forEach((paragraph) => {
+      (paragraph.lines || []).forEach((line) => {
+        const words = line.words || [];
 
-                count: 1,
+        for (let start = 0; start < words.length; start++) {
+          let combined = "";
+          const symbolScores = [];
+          const wordScores = [];
 
-                confidence:
-                  item.confidence ||
-                  0,
-              }
-            );
-          }
-        }
-      );
-
-      const candidates =
-        [
-          ...candidateMap.values(),
-        ];
-
-      /*
-        Frequency has priority.
-
-        Example:
-
-        KA01MN9787 -> count 3
-        AO1MN9787  -> count 1
-
-        KA01MN9787 wins.
-      */
-
-      candidates.sort(
-        (a, b) => {
-          if (
-            b.count !==
-            a.count
+          for (
+            let end = start;
+            end < Math.min(start + 8, words.length);
+            end++
           ) {
-            return (
-              b.count -
-              a.count
-            );
+            const word = words[end];
+
+            const rawWord = normalizeText(word.text || "");
+            combined += rawWord;
+
+            if (Array.isArray(word.symbols)) {
+              word.symbols.forEach((symbol) => {
+                const score = Number(symbol.confidence);
+
+                if (Number.isFinite(score) && score >= 0) {
+                  symbolScores.push(score);
+                }
+              });
+            } else {
+              const score = Number(word.confidence);
+
+              if (Number.isFinite(score) && score >= 0) {
+                wordScores.push(score);
+              }
+            }
+
+            // Original OCR ko repair karke candidate se compare karo.
+            const repaired = repairCandidate(combined);
+
+            if (repaired === target) {
+              const scores =
+                symbolScores.length > 0
+                  ? symbolScores
+                  : wordScores;
+
+              if (scores.length > 0) {
+                const average =
+                  scores.reduce((sum, value) => sum + value, 0) /
+                  scores.length;
+
+                bestConfidence = Math.max(
+                  bestConfidence,
+                  average
+                );
+              }
+
+              break;
+            }
+
+            if (combined.length > target.length + 2) {
+              break;
+            }
           }
-
-          return (
-            (b.confidence ||
-              0) -
-            (a.confidence ||
-              0)
-          );
         }
-      );
+      });
+    });
+  });
 
-      return candidates;
-    };
+  const finalConfidence = Math.round(bestConfidence);
+
+  console.log("PLATE SYMBOL CONFIDENCE:", {
+    plate: target,
+    confidence: finalConfidence,
+  });
+
+  return finalConfidence;
+};
+
 
  
 /* =====================================================
    CONFIRM CANDIDATE - MULTIPLE SCAN VERIFICATION
 ===================================================== */
+
+
+/* =====================================================
+   CHOOSE BEST CANDIDATE
+===================================================== */
+
+const chooseBestCandidate = (candidateList) => {
+  const candidateMap = new Map();
+
+  candidateList.forEach((item) => {
+    if (!item || !item.plate) return;
+
+    const plate = normalizeText(item.plate);
+    if (!plate) return;
+
+    const confidence = Number(item.confidence) || 0;
+
+    const existing = candidateMap.get(plate);
+
+    if (existing) {
+      existing.count += 1;
+      existing.confidence = Math.max(
+        existing.confidence,
+        confidence
+      );
+    } else {
+      candidateMap.set(plate, {
+        plate,
+        count: 1,
+        confidence,
+      });
+    }
+  });
+
+  const candidates = [...candidateMap.values()];
+
+  candidates.sort((a, b) => {
+    if (b.count !== a.count) {
+      return b.count - a.count;
+    }
+
+    return b.confidence - a.confidence;
+  });
+
+  console.log("RANKED CANDIDATES:", candidates);
+
+  return candidates;
+};
+
 
 const observeCandidate = (
   plate,
@@ -1920,25 +1977,24 @@ const observeCandidate = (
           );
 
           console.log(
-            "OCR:",
-            variant.name
-          );
+  "OCR:",
+  variant.name
+);
 
-          const result =
-            await workerRef.current.recognize(
-              variant.canvas
-            );
+const result =
+  await workerRef.current.recognize(
+    variant.canvas,
+    {},
+    { blocks: true }
+  );
 
-          const text =
-            result?.data
-              ?.text || "";
+const text =
+  result?.data?.text || "";
 
-          const confidence =
-            Number(
-              result?.data
-                ?.confidence ||
-                0
-            );
+const confidence =
+  Number(
+    result?.data?.confidence || 0
+  );
 
           console.log(
             variant.name,
@@ -1954,19 +2010,12 @@ const observeCandidate = (
             extractPlateCandidates(
               text
             );
-
-          candidates.forEach(
-            (plate) => {
-              candidateList.push(
-                {
-                  plate,
-                  confidence,
-                }
-              );
-            }
-          );
-        }
-
+candidates.forEach((plate) => {
+  candidateList.push({
+    plate,
+    confidence: getCandidateConfidence(result, plate),
+  });
+});
         /*
           See whether full frame
           already produced a reliable
@@ -2049,9 +2098,11 @@ const observeCandidate = (
             );
 
             const result =
-              await workerRef.current.recognize(
-                normalCanvas
-              );
+  await workerRef.current.recognize(
+    normalCanvas,
+    {},
+    { blocks: true }
+  );
 
             const text =
               result?.data
@@ -2079,16 +2130,12 @@ const observeCandidate = (
                 text
               );
 
-            candidates.forEach(
-              (plate) => {
-                candidateList.push(
-                  {
-                    plate,
-                    confidence,
-                  }
-                );
-              }
-            );
+                       candidates.forEach((plate) => {
+              candidateList.push({
+                plate,
+                confidence: getCandidateConfidence(result, plate),
+              });
+            });
 
             /*
               If this region gave a valid
@@ -2108,9 +2155,11 @@ const observeCandidate = (
                 );
 
               const thresholdResult =
-                await workerRef.current.recognize(
-                  thresholdCanvas
-                );
+  await workerRef.current.recognize(
+    thresholdCanvas,
+    {},
+    { blocks: true }
+  );
 
               const thresholdText =
                 thresholdResult?.data
@@ -2138,17 +2187,15 @@ const observeCandidate = (
                   thresholdText
                 );
 
-              thresholdCandidates.forEach(
-                (plate) => {
-                  candidateList.push(
-                    {
-                      plate,
-                      confidence:
-                        thresholdConfidence,
-                    }
-                  );
-                }
-              );
+                           thresholdCandidates.forEach((plate) => {
+                candidateList.push({
+                  plate,
+                  confidence: getCandidateConfidence(
+                    thresholdResult,
+                    plate
+                  ),
+                });
+              });
             }
 
             /*
@@ -2168,20 +2215,20 @@ const observeCandidate = (
               appeared twice, stop OCR.
             */
 
-            if (
+                       if (
               best &&
-              best.count >= 2
+              best.confidence >= 55
             ) {
               break;
             }
+
+          } // CLOSE FALLBACK REGION LOOP
+
+          rankedCandidates =
+            chooseBestCandidate(
+              candidateList
+            );
           }
-        }
-
-        rankedCandidates =
-          chooseBestCandidate(
-            candidateList
-          );
-
         /*
           Show OCR debug output.
         */
@@ -2236,6 +2283,9 @@ const observeCandidate = (
           bestCandidate.confidence,
           bestCandidate.count
         );
+
+        }
+
       } catch (error) {
         console.error(
           "OCR SCAN ERROR:",
