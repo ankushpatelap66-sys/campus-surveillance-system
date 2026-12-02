@@ -1575,56 +1575,22 @@ const processDetectedPlate = async (
      GET SCAN REGIONS
   ===================================================== */
 
-  const getScanRegions =
-    (fullCanvas) => {
-      return [
-        {
-          name:
-            "FULL FRAME",
-          canvas:
-            fullCanvas,
-        },
+  
+const getScanRegions = (fullCanvas) => {
+  return [
+    {
+      name: "PHONE DISPLAY CENTER",
+      canvas: cropRegion(
+        fullCanvas,
+        0.15, // Left
+        0.10, // Top
+        0.70, // Width
+        0.80  // Height
+      ),
+    },
+  ];
+};
 
-        {
-          name:
-            "CENTER",
-          canvas:
-            cropRegion(
-              fullCanvas,
-              0.08,
-              0.08,
-              0.84,
-              0.84
-            ),
-        },
-
-        {
-          name:
-            "LEFT",
-          canvas:
-            cropRegion(
-              fullCanvas,
-              0,
-              0.10,
-              0.70,
-              0.75
-            ),
-        },
-
-        {
-          name:
-            "RIGHT",
-          canvas:
-            cropRegion(
-              fullCanvas,
-              0.30,
-              0.10,
-              0.70,
-              0.75
-            ),
-        },
-      ];
-    };
 
 const getCandidateConfidence = (result, plate) => {
   const target = normalizeText(plate);
@@ -1951,11 +1917,13 @@ const observeCandidate = (
            FULL FRAME
            ================================================= */
 
-      const fullFrameVariants = [
+      const phoneRegions = getScanRegions(fullCanvas);
+
+const fullFrameVariants = [
   {
-    name: "FULL FRAME / NORMAL",
+    name: "PHONE DISPLAY / NORMAL",
     canvas: createOCRCanvas(
-      fullCanvas,
+      phoneRegions[0].canvas,
       2,
       null
     ),
