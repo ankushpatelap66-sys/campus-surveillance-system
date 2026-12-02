@@ -1251,7 +1251,7 @@ const processDetectedPlate = async (
     );
     return;
   }
-
+  processedPlatesRef.current.set(normalizedPlate, now);
   try {
     setStatusMessage(
       `Processing ${normalizedPlate}...`

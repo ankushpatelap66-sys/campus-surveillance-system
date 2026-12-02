@@ -178,6 +178,7 @@ const saveMainGateDetection = async ({
   }
 };
 
+
 /* =====================================================
    FIND ACTIVE ENTRY
 ===================================================== */
@@ -185,41 +186,35 @@ const saveMainGateDetection = async ({
 const findActiveEntry = async (vehicleNumber) => {
   const schema = EntryExit.schema;
 
-  /* ==========================================
-     PRIMARY CHECK:
-     status = Inside Campus
-  ========================================== */
-
+  // Check only active campus entry
   if (schema.path("status")) {
-    const insideEntry = await EntryExit.findOne({
+    return await EntryExit.findOne({
       vehicleNumber,
       status: "Inside Campus",
     }).sort({
       entryTime: -1,
     });
-
-    if (insideEntry) {
-      return insideEntry;
-    }
   }
+console.log(
+  "CHECKING VEHICLE:",
+  vehicleNumber
+);
 
-  /* ==========================================
-     SECONDARY CHECK:
-     exitTime is null
-  ========================================== */
+console.log(
+  "ACTIVE ENTRY RESULT:",
+  await EntryExit.find({
+    vehicleNumber,
+  }).lean()
+);
 
+
+  // Fallback only when status field is unavailable
   if (schema.path("exitTime")) {
-    return EntryExit.findOne({
+    return await EntryExit.findOne({
       vehicleNumber,
       $or: [
-        {
-          exitTime: null,
-        },
-        {
-          exitTime: {
-            $exists: false,
-          },
-        },
+        { exitTime: null },
+        { exitTime: { $exists: false } },
       ],
     }).sort({
       entryTime: -1,
@@ -228,6 +223,7 @@ const findActiveEntry = async (vehicleNumber) => {
 
   return null;
 };
+
 
 /* =====================================================
    ASSIGN PARKING SLOT
@@ -982,6 +978,10 @@ router.post(
           activeEntry.status =
             "Exited";
         }
+
+await activeEntry.save();
+
+console.log("EXIT RECORD SAVED SUCCESSFULLY");
 
        /* ==========================================
    OPEN GATE THROUGH ARDUINO ON EXIT
