@@ -61,7 +61,9 @@ function sendArduinoCommand(command) {
   });
 }
 
-connectArduino();
+if (process.env.RUN_LOCAL_ARDUINO === "true") {
+  connectArduino();
+}
 
 module.exports = {
   connectArduino,
