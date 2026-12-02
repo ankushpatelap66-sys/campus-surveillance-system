@@ -1,7 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 
-const { sendArduinoCommand } = require("./arduino");
+const arduinoCommandRoutes = require("./routes/arduinoCommandRoutes");
 
 const Vehicle = require("./Vehicle");
 const EntryExit = require("./EntryExit");
@@ -988,7 +988,7 @@ router.post(
 ========================================== */
 
 try {
-  await sendArduinoCommand("OPEN");
+  await arduinoCommandRoutes.queueArduinoCommand("OPEN");
 
   console.log(
     "ARDUINO: EXIT GATE OPEN COMMAND SENT"
@@ -1088,7 +1088,7 @@ try {
 ========================================== */
 
 try {
-  await sendArduinoCommand("OPEN");
+  await arduinoCommandRoutes.queueArduinoCommand("OPEN");
 
   console.log("ARDUINO: GATE OPEN COMMAND SENT");
 } catch (arduinoError) {

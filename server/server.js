@@ -17,6 +17,9 @@ const parkingRoutes = require("./routes/parkingRoutes");
 // Automatic Surveillance Route
 const automationRoutes = require("./automationRoutes");
 
+const arduinoCommandRoutes = require("./routes/arduinoCommandRoutes");
+
+
 // Detection History Route
 const detectionRoutes = require("./routes/detectionRoutes");
 
@@ -41,6 +44,9 @@ app.use("/api/parking", parkingRoutes);
 
 // AUTOMATIC SURVEILLANCE
 app.use("/api/automation", automationRoutes);
+
+// ARDUINO COMMAND QUEUE
+app.use("/api/automation/arduino", arduinoCommandRoutes);
 
 // DETECTION HISTORY
 app.use("/api/detections", detectionRoutes);
